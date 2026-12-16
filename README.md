@@ -20,6 +20,13 @@
 
 - 修复只匹配 twitter.com 开头 url，未匹配 x.com 开头 url 的问题 #6 感谢@Jayesslee1
 
+#### v1.3
+
+2026-12-16
+
+- 适应推特新版DOM结构，解决因改版而脚本失效的问题。 #16 感谢@478554126-png
+- 移除页面悬浮控制按钮，改为使用油猴官方菜单控制开关。为了更加丝滑无感的体验。
+
 ## wunderwelt price tool
 
 [greasyfork](https://greasyfork.org/zh-CN/scripts/480734-wunderwelt-price-tool)
