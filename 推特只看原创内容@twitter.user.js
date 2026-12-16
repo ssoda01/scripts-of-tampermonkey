@@ -1,172 +1,129 @@
 // ==UserScript==
 // @name         推特只看原创内容
 // @namespace    https://github.com/ssoda01
-// @version      1.2
-// @description  在网页版推特中只查看原创内容
+// @version      1.3
+// @description  在网页版推特中只查看原创内容，通过油猴菜单控制开关
 // @author       sodakoo
 // @match        https://twitter.com/*
 // @match        https://x.com/*
 // @license      GPL-3.0-only
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
 // ==/UserScript==
 
 (function () {
     'use strict';
-    let stylePC = document.createElement('style');
-    let styleMobile = document.createElement('style');
-    let isMobile = false;
-    if (window.screen.width <= 768) {
-        isMobile = true
-    }
-    else {
-        isMobile = false
-    }
-    stylePC.innerHTML = `
-        .yellow-btn-common {
-            position: fixed;
-            top: 10px;
-            right: 20px;
-            z-index: 9999;
-            border-radius: 20px;
-            background: #fff;
-            box-shadow: 5px 5px #eff3f4;
-            width: 180px;
-            padding: 0 8px;
-            border: 2px solid;
-            transition: .3s;
-            cursor: pointer;
-        }
 
-        .yellow-btn-common:hover {
-            background: rgba(0,0,0,0.45);
-            color: #fff;
-        }
-        .yellow-btn-common:active {
-            background: #000;
-            color: #fff;
-        }
+    const STORAGE_KEY = 'enabled';
+    const REPOST_TEXT_RE = /转帖|轉貼|转发|轉發|リポスト|재게시|repost|retweet/i;
+    const REPOST_ICON_SELECTOR = 'svg path[d^="M4.75 3.79"]';
 
-        .yellow-btn-off {
-            color: #c3c3c3;
-            border-color: #c3c3c3;
-        }
-        .yellow-btn-on {
-            color: #000;
-            border-color: #000;
+    const style = document.createElement('style');
+    style.textContent = `
+        html.x-original-only div[data-testid="cellInnerDiv"][data-x-repost-hidden="1"] > div,
+        html.x-original-only article[data-testid="tweet"][data-x-repost-hidden="1"] {
+            display: none !important;
         }
     `;
-    styleMobile.innerHTML = `
-        .yellow-btn-common {
-            opacity: .3;
-            position: fixed;
-            bottom: 42px;
-            right: 16px;
-            z-index: 9999;
-            border-radius: 20px;
-            background: #fff;
-            box-shadow: 5px 5px #eff3f4;
-            width: 48px;
-            border: 2px solid;
-            transition: .3s;
-        }
+    (document.head || document.documentElement).appendChild(style);
 
-        .yellow-btn-common:hover {
-            background: rgba(0,0,0,0.45);
-            color: #fff;
-        }
-        .yellow-btn-common:active {
-            background: #000;
-            color: #fff;
-        }
+    let enabled = GM_getValue(STORAGE_KEY, true);
+    let observer = null;
+    let rafId = null;
+    let menuCommandId = null;
 
-        .yellow-btn-off {
-            color: #c3c3c3;
-            border-color: #c3c3c3;
+    // 判断是否为转帖
+    function isRepostTweet(tweetElement) {
+        const socialContextElement = tweetElement.querySelector('[data-testid="socialContext"]');
+        if (!socialContextElement) {
+            return false;
         }
-        .yellow-btn-on {
-            color: #000;
-            border-color: #000;
+        const text = socialContextElement.textContent || '';
+        if (REPOST_TEXT_RE.test(text)) {
+            return true;
         }
-    `;
-    // 将样式节点添加到文档头部
-
-    document.head.appendChild(isMobile ? styleMobile : stylePC);
-
-    // 开关状态 0已关闭 1已开启
-    let status = 0;
-    let observer = undefined;
-    let getBtnText = (status) => {
-        if (status === 0) { return isMobile ? 'OFF' : '只看原创内容 OFF' }
-        else { return isMobile ? 'ON' : '只看原创内容 ON' }
+        // 多语言兜底：检查推文头部是否包含转帖图标
+        if (tweetElement.querySelector(REPOST_ICON_SELECTOR)) {
+            return true;
+        }
+        return false;
     }
-    // 监听页面加载完成事件
-    // 创建悬浮按钮
-    let button = document.createElement('button');
-    button.classList.add('yellow-btn-common');
-    button.classList.add('yellow-btn-off');
-    button.textContent = getBtnText(status);
-    document.body.appendChild(button);
 
-    // 隐藏非原创推文的函数
-    function hideNonOriginalTweets() {
-        // 获取所有 article[data-testid="tweet"] 元素
-        let tweetElements = document.querySelectorAll('article[data-testid="tweet"]');
-
-        // 遍历推文元素
+    // 扫描并同步所有推文的隐藏标记（兼容虚拟列表节点复用）
+    function syncTweets() {
+        rafId = null;
+        const tweetElements = document.querySelectorAll('article[data-testid="tweet"]');
         for (let i = 0; i < tweetElements.length; i++) {
-            let tweetElement = tweetElements[i];
-
-            // 检查是否存在后代子元素 <span data-testid="socialContext">
-            let socialContextElement = tweetElement.querySelector('span[data-testid="socialContext"]');
-            if (socialContextElement) {
-                // 隐藏包含后代子元素的 article 元素
-                tweetElement.style.display = 'none';
+            const tweetElement = tweetElements[i];
+            const target = tweetElement.closest('div[data-testid="cellInnerDiv"]') || tweetElement;
+            if (isRepostTweet(tweetElement)) {
+                target.setAttribute('data-x-repost-hidden', '1');
+            } else {
+                target.removeAttribute('data-x-repost-hidden');
             }
         }
-        // 创建一个 MutationObserver 实例
+    }
+
+    function scheduleSync() {
+        if (rafId !== null) return;
+        rafId = requestAnimationFrame(syncTweets);
+    }
+
+    function startHiding() {
+        document.documentElement.classList.add('x-original-only');
+        syncTweets();
+
+        if (observer) {
+            observer.disconnect();
+        }
         observer = new MutationObserver(function (mutationsList) {
             for (let i = 0; i < mutationsList.length; i++) {
-                let mutation = mutationsList[i];
-                if (mutation.type === 'childList') {
-                    // 检查是否还有需要删除的元素
-                    console.log("检查是否还有需要删除的元素>>")
-                    let remainingElements = document.querySelectorAll('article[data-testid="tweet"]');
-                    for (let i = 0; i < remainingElements.length; i++) {
-                        let remainingElement = remainingElements[i];
-                        // 检查是否存在后代子元素 <span data-testid="socialContext">
-                        let socialContextElement = remainingElement.querySelector('span[data-testid="socialContext"]');
-                        if (socialContextElement) {
-                            // 隐藏包含后代子元素的 article 元素
-                            remainingElement.style.display = 'none';
-                        }
-                    }
-                    // if (remainingElements.length === 0) {
-                    //     // 停止观察
-                    //     observer.disconnect();
-                    // }
+                if (mutationsList[i].type === 'childList') {
+                    scheduleSync();
+                    break;
                 }
             }
         });
 
-        // 开始观察 document.body 的子节点变化
-        observer.observe(document.body, { childList: true, subtree: true });
+        const observeTarget = document.body || document.documentElement;
+        observer.observe(observeTarget, { childList: true, subtree: true });
     }
 
-    // 按钮点击事件处理程序
-    button.addEventListener('click', function () {
-        status = status === 0 ? 1 : 0
-        button.textContent = getBtnText(status);
-        if (status === 0) {
-            button.classList.remove('yellow-btn-on');
-            button.classList.add('yellow-btn-off');
-            if (observer) {
-                observer.disconnect();
-            }
-        } else {
-            button.classList.remove('yellow-btn-off');
-            button.classList.add('yellow-btn-on');
-            hideNonOriginalTweets();
+    function stopHiding() {
+        document.documentElement.classList.remove('x-original-only');
+        if (observer) {
+            observer.disconnect();
+            observer = null;
         }
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+    }
 
-    });
+    function toggleEnabled() {
+        enabled = !enabled;
+        GM_setValue(STORAGE_KEY, enabled);
+        if (enabled) {
+            startHiding();
+        } else {
+            stopHiding();
+        }
+        renderMenu();
+    }
+
+    function renderMenu() {
+        if (menuCommandId !== null && typeof GM_unregisterMenuCommand === 'function') {
+            GM_unregisterMenuCommand(menuCommandId);
+        }
+        const label = enabled ? '✅ 只看原创内容（已开启）' : '⬜ 只看原创内容（已关闭）';
+        menuCommandId = GM_registerMenuCommand(label, toggleEnabled);
+    }
+
+    renderMenu();
+    if (enabled) {
+        startHiding();
+    }
 })();
