@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         推特只看原创内容
 // @namespace    https://github.com/ssoda01
-// @version      1.3
-// @description  在网页版推特中只查看原创内容，通过油猴菜单控制开关
+// @version      1.4
+// @description  在网页版推特中只查看原创内容
 // @author       sodakoo
 // @match        https://twitter.com/*
 // @match        https://x.com/*
 // @license      GPL-3.0-only
+// @noframes
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -16,23 +17,87 @@
 (function () {
     'use strict';
 
+    const INSTANCE_SYMBOL = Symbol.for('ssoda01.xOriginalOnly');
+    const HTML_ATTR = 'data-ssoda01-x-original-only';
+    const HTML_VERSION_ATTR = 'data-ssoda01-x-original-only-version';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '1.4';
+    const REPOST_HIDDEN_ATTR = 'data-ssoda01-x-repost-hidden';
     const STORAGE_KEY = 'enabled';
+    const TOGGLE_TOAST_MS = 2200;
     const REPOST_TEXT_RE = /转帖|轉貼|转发|轉發|リポスト|재게시|repost|retweet/i;
     const REPOST_ICON_SELECTOR = 'svg path[d^="M4.75 3.79"]';
 
+    const root = document.documentElement;
+    if (!root || window[INSTANCE_SYMBOL]) {
+        return;
+    }
+    window[INSTANCE_SYMBOL] = true;
+    root.setAttribute(HTML_VERSION_ATTR, SCRIPT_VERSION);
+
     const style = document.createElement('style');
+    style.setAttribute(HTML_ATTR, 'style');
     style.textContent = `
-        html.x-original-only div[data-testid="cellInnerDiv"][data-x-repost-hidden="1"] > div,
-        html.x-original-only article[data-testid="tweet"][data-x-repost-hidden="1"] {
+        html[${HTML_ATTR}="1"] div[data-testid="cellInnerDiv"][${REPOST_HIDDEN_ATTR}="1"] > div,
+        html[${HTML_ATTR}="1"] article[data-testid="tweet"][${REPOST_HIDDEN_ATTR}="1"] {
             display: none !important;
         }
+        .ssoda01-x-original-only-toast {
+            position: fixed;
+            top: 16px;
+            right: 16px;
+            z-index: 2147483647;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            max-width: min(360px, calc(100vw - 32px));
+            padding: 10px 14px;
+            background: rgba(15, 20, 25, 0.92);
+            color: #eff3f4;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 10px;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            font-size: 13px;
+            line-height: 1.45;
+            opacity: 1;
+            transform: translateY(0);
+            transition: opacity 0.2s ease, transform 0.2s ease;
+        }
+        .ssoda01-x-original-only-toast--hide {
+            opacity: 0;
+            transform: translateY(-6px);
+            pointer-events: none;
+        }
+        .ssoda01-x-original-only-toast__close {
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            padding: 0;
+            border: none;
+            border-radius: 9999px;
+            background: transparent;
+            color: #eff3f4;
+            font-size: 16px;
+            line-height: 1;
+            cursor: pointer;
+            opacity: 0.75;
+            transition: opacity 0.15s ease, background-color 0.15s ease;
+        }
+        .ssoda01-x-original-only-toast__close:hover {
+            opacity: 1;
+            background: rgba(255, 255, 255, 0.12);
+        }
     `;
-    (document.head || document.documentElement).appendChild(style);
+    (document.head || root).appendChild(style);
 
-    let enabled = GM_getValue(STORAGE_KEY, true);
+    let enabled = Boolean(GM_getValue(STORAGE_KEY, true));
     let observer = null;
     let rafId = null;
     let menuCommandId = null;
+    let removeActiveToast = null;
 
     // 判断是否为转帖
     function isRepostTweet(tweetElement) {
@@ -59,9 +124,9 @@
             const tweetElement = tweetElements[i];
             const target = tweetElement.closest('div[data-testid="cellInnerDiv"]') || tweetElement;
             if (isRepostTweet(tweetElement)) {
-                target.setAttribute('data-x-repost-hidden', '1');
+                target.setAttribute(REPOST_HIDDEN_ATTR, '1');
             } else {
-                target.removeAttribute('data-x-repost-hidden');
+                target.removeAttribute(REPOST_HIDDEN_ATTR);
             }
         }
     }
@@ -72,7 +137,7 @@
     }
 
     function startHiding() {
-        document.documentElement.classList.add('x-original-only');
+        root.setAttribute(HTML_ATTR, '1');
         syncTweets();
 
         if (observer) {
@@ -87,12 +152,12 @@
             }
         });
 
-        const observeTarget = document.body || document.documentElement;
+        const observeTarget = document.body || root;
         observer.observe(observeTarget, { childList: true, subtree: true });
     }
 
     function stopHiding() {
-        document.documentElement.classList.remove('x-original-only');
+        root.setAttribute(HTML_ATTR, '0');
         if (observer) {
             observer.disconnect();
             observer = null;
@@ -100,6 +165,84 @@
         if (rafId !== null) {
             cancelAnimationFrame(rafId);
             rafId = null;
+        }
+    }
+
+    function showToast(text, durationMs) {
+        if (removeActiveToast) {
+            removeActiveToast();
+        }
+
+        const toast = document.createElement('div');
+        toast.className = 'ssoda01-x-original-only-toast';
+        toast.setAttribute('role', 'status');
+        toast.setAttribute('aria-live', 'polite');
+
+        const message = document.createElement('span');
+        message.textContent = text;
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'ssoda01-x-original-only-toast__close';
+        closeBtn.setAttribute('aria-label', '关闭提示');
+        closeBtn.textContent = '×';
+
+        let dismissed = false;
+        let timerId = null;
+        let removeTimerId = null;
+
+        function removeImmediately() {
+            dismissed = true;
+            if (timerId !== null) {
+                clearTimeout(timerId);
+                timerId = null;
+            }
+            if (removeTimerId !== null) {
+                clearTimeout(removeTimerId);
+                removeTimerId = null;
+            }
+            if (toast.parentNode) {
+                toast.parentNode.removeChild(toast);
+            }
+            if (removeActiveToast === removeImmediately) {
+                removeActiveToast = null;
+            }
+        }
+
+        function dismiss() {
+            if (dismissed) {
+                return;
+            }
+            dismissed = true;
+            if (timerId !== null) {
+                clearTimeout(timerId);
+                timerId = null;
+            }
+            toast.classList.add('ssoda01-x-original-only-toast--hide');
+            removeTimerId = setTimeout(removeImmediately, 220);
+        }
+
+        removeActiveToast = removeImmediately;
+        closeBtn.addEventListener('click', dismiss);
+        toast.appendChild(message);
+        toast.appendChild(closeBtn);
+
+        function mount() {
+            if (dismissed) {
+                return;
+            }
+            const container = document.body || document.documentElement;
+            if (!container) {
+                return;
+            }
+            container.appendChild(toast);
+            timerId = setTimeout(dismiss, durationMs);
+        }
+
+        if (document.body) {
+            mount();
+        } else {
+            document.addEventListener('DOMContentLoaded', mount, { once: true });
         }
     }
 
@@ -112,6 +255,7 @@
             stopHiding();
         }
         renderMenu();
+        showToast(enabled ? '已开启「推特只看原创内容」' : '已关闭「推特只看原创内容」', TOGGLE_TOAST_MS);
     }
 
     function renderMenu() {
@@ -125,5 +269,7 @@
     renderMenu();
     if (enabled) {
         startHiding();
+    } else {
+        root.setAttribute(HTML_ATTR, '0');
     }
 })();
