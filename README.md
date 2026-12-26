@@ -27,6 +27,12 @@
 - 适应推特新版DOM结构，解决因改版而脚本失效的问题。 #16 感谢@478554126-png
 - 移除页面悬浮控制按钮，改为使用油猴官方菜单控制开关。为了更加丝滑无感的体验。
 
+#### v1.4
+
+2026-12-27
+
+- 在html头部写入静态属性，记录脚本版本号。方便排查问题（不影响页面）
+
 ## wunderwelt price tool
 
 [greasyfork](https://greasyfork.org/zh-CN/scripts/480734-wunderwelt-price-tool)
