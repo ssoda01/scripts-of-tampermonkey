@@ -33,6 +33,11 @@
 
 - 在html头部写入静态属性，记录脚本版本号。方便排查问题（不影响页面）
 
+#### v1.5
+
+2026-12-28
+- 适配新版x-web的twitter。超级无敌感谢@478554126-png ❤️‍🔥
+
 ## wunderwelt price tool
 
 [greasyfork](https://greasyfork.org/zh-CN/scripts/480734-wunderwelt-price-tool)
