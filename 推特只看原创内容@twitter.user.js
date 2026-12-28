@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         推特只看原创内容
 // @namespace    https://github.com/ssoda01
-// @version      1.4
-// @description  在网页版推特中只查看原创内容
+// @version      1.5
+// @description  在网页版推特中只查看原创内容，兼容新版x-web
 // @author       sodakoo
 // @match        https://twitter.com/*
 // @match        https://x.com/*
@@ -20,12 +20,59 @@
     const INSTANCE_SYMBOL = Symbol.for('ssoda01.xOriginalOnly');
     const HTML_ATTR = 'data-ssoda01-x-original-only';
     const HTML_VERSION_ATTR = 'data-ssoda01-x-original-only-version';
-    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '1.4';
+    const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '1.5';
     const REPOST_HIDDEN_ATTR = 'data-ssoda01-x-repost-hidden';
     const STORAGE_KEY = 'enabled';
     const TOGGLE_TOAST_MS = 2200;
     const REPOST_TEXT_RE = /转帖|轉貼|转发|轉發|リポスト|재게시|repost|retweet/i;
-    const REPOST_ICON_SELECTOR = 'svg path[d^="M4.75 3.79"]';
+
+    // 适配器模式：同时兼容旧版 responsive-web 与新版 x-web 前端结构
+    const FRONTEND_ADAPTERS = [
+        {
+            name: 'x-web',
+            tweetSelector: 'div[role="article"]',
+            getHideTarget(tweetEl) {
+                return tweetEl;
+            },
+            getSocialContext(tweetEl) {
+                const labelledBy = tweetEl.getAttribute('aria-labelledby');
+                if (labelledBy) {
+                    const tokens = labelledBy.trim().split(/\s+/);
+                    for (let i = 0; i < tokens.length; i++) {
+                        if (tokens[i].endsWith('-social')) {
+                            const el = document.getElementById(tokens[i]);
+                            if (el && tweetEl.contains(el)) {
+                                return el;
+                            }
+                        }
+                    }
+                }
+                return tweetEl.querySelector('[id$="-social"]');
+            },
+            hasRepostIcon(_tweetEl, socialEl) {
+                return Boolean(socialEl.querySelector('svg[data-icon="icon-repost-fill"], svg[data-icon="icon-repost"]'));
+            },
+        },
+        {
+            name: 'legacy',
+            tweetSelector: 'article[data-testid="tweet"]',
+            getHideTarget(tweetEl) {
+                return tweetEl.closest('div[data-testid="cellInnerDiv"]') || tweetEl;
+            },
+            getSocialContext(tweetEl) {
+                return tweetEl.querySelector('[data-testid="socialContext"]');
+            },
+            hasRepostIcon(tweetEl) {
+                const icons = tweetEl.querySelectorAll('svg path[d^="M4.75 3.79"]');
+                for (let i = 0; i < icons.length; i++) {
+                    if (!icons[i].closest('[role="group"]')) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+        },
+    ];
 
     const root = document.documentElement;
     if (!root || window[INSTANCE_SYMBOL]) {
@@ -39,6 +86,23 @@
     style.textContent = `
         html[${HTML_ATTR}="1"] div[data-testid="cellInnerDiv"][${REPOST_HIDDEN_ATTR}="1"] > div,
         html[${HTML_ATTR}="1"] article[data-testid="tweet"][${REPOST_HIDDEN_ATTR}="1"] {
+            display: none !important;
+        }
+        /* 新版 x-web 虚拟列表（li[data-index]）在高度为 0 时会忽略 ResizeObserver 测高并保留估算高度导致大块空白；
+           折叠为 1px 不可见占位即可触发虚拟列表重新计算并收起空白 */
+        html[${HTML_ATTR}="1"] div[role="article"][${REPOST_HIDDEN_ATTR}="1"] {
+            height: 1px !important;
+            min-height: 0 !important;
+            max-height: 1px !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            border: 0 !important;
+            overflow: hidden !important;
+            opacity: 0 !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+        }
+        html[${HTML_ATTR}="1"] div[role="article"][${REPOST_HIDDEN_ATTR}="1"] > * {
             display: none !important;
         }
         .ssoda01-x-original-only-toast {
@@ -100,33 +164,34 @@
     let removeActiveToast = null;
 
     // 判断是否为转帖
-    function isRepostTweet(tweetElement) {
-        const socialContextElement = tweetElement.querySelector('[data-testid="socialContext"]');
+    function isRepostTweet(tweetElement, adapter) {
+        const socialContextElement = adapter.getSocialContext(tweetElement);
         if (!socialContextElement) {
             return false;
         }
+        // 优先检查社交上下文中的转帖图标（跨语言稳定）
+        if (adapter.hasRepostIcon(tweetElement, socialContextElement)) {
+            return true;
+        }
+        // 文本正则兜底
         const text = socialContextElement.textContent || '';
-        if (REPOST_TEXT_RE.test(text)) {
-            return true;
-        }
-        // 多语言兜底：检查推文头部是否包含转帖图标
-        if (tweetElement.querySelector(REPOST_ICON_SELECTOR)) {
-            return true;
-        }
-        return false;
+        return REPOST_TEXT_RE.test(text);
     }
 
     // 扫描并同步所有推文的隐藏标记（兼容虚拟列表节点复用）
     function syncTweets() {
         rafId = null;
-        const tweetElements = document.querySelectorAll('article[data-testid="tweet"]');
-        for (let i = 0; i < tweetElements.length; i++) {
-            const tweetElement = tweetElements[i];
-            const target = tweetElement.closest('div[data-testid="cellInnerDiv"]') || tweetElement;
-            if (isRepostTweet(tweetElement)) {
-                target.setAttribute(REPOST_HIDDEN_ATTR, '1');
-            } else {
-                target.removeAttribute(REPOST_HIDDEN_ATTR);
+        for (let a = 0; a < FRONTEND_ADAPTERS.length; a++) {
+            const adapter = FRONTEND_ADAPTERS[a];
+            const tweetElements = document.querySelectorAll(adapter.tweetSelector);
+            for (let i = 0; i < tweetElements.length; i++) {
+                const tweetElement = tweetElements[i];
+                const target = adapter.getHideTarget(tweetElement);
+                if (isRepostTweet(tweetElement, adapter)) {
+                    target.setAttribute(REPOST_HIDDEN_ATTR, '1');
+                } else {
+                    target.removeAttribute(REPOST_HIDDEN_ATTR);
+                }
             }
         }
     }
@@ -145,7 +210,8 @@
         }
         observer = new MutationObserver(function (mutationsList) {
             for (let i = 0; i < mutationsList.length; i++) {
-                if (mutationsList[i].type === 'childList') {
+                const type = mutationsList[i].type;
+                if (type === 'childList' || type === 'attributes') {
                     scheduleSync();
                     break;
                 }
@@ -153,7 +219,12 @@
         });
 
         const observeTarget = document.body || root;
-        observer.observe(observeTarget, { childList: true, subtree: true });
+        observer.observe(observeTarget, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-href', 'aria-labelledby'],
+        });
     }
 
     function stopHiding() {
